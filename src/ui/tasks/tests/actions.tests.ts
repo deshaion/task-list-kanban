@@ -8,6 +8,7 @@ import { TasksPluginSchema } from "../../../parsing/properties/tasks_schema";
 import { createColumnData, type ColumnDefinition, type ColumnTag } from "../../columns/columns";
 import { createTaskActions, type TaskActions } from "../actions";
 import type { DailyNoteSource } from "../daily_note";
+import type { ManualOrderStore } from "../manual_order";
 import { updateMapsFromFile, type Metadata } from "../tasks";
 import {
 	DEFAULT_CANCELLED_STATUS_MARKERS,
@@ -16,6 +17,7 @@ import {
 	type Task,
 } from "../task";
 import { createTaskLine } from "../task_creation";
+import { DEFAULT_GROUP_BUCKET_ID } from "../task_grouping";
 import { createNameModeColumns, createPriorityModeColumns, parseTask } from "./task_test_helpers";
 
 import { TFile } from "obsidian";
@@ -45,6 +47,29 @@ vi.mock("../../components/file_picker_menu", () => ({
 }));
 
 describe("task actions", () => {
+	it("preserves filtered-out pins when saving a reorder of visible cards", async () => {
+		const path = "tasks.md";
+		const contents = "- [ ] First ^first\n- [ ] Hidden ^hidden\n- [ ] Second ^second\n- [ ] Dragged ^dragged";
+		const tasks = contents.split("\n").map((line, rowIndex) => parseTask(line, { path, rowIndex }));
+		const [first, , second, dragged] = tasks;
+		const groupId = DEFAULT_GROUP_BUCKET_ID;
+		const column = "uncategorised";
+		const initialEntries = ["tasks.md::first", "tasks.md::hidden", "tasks.md::second", "tasks.md::dragged"];
+		const { actions, manualOrder } = setupActions(
+			contents,
+			PropertySchemaOption.None,
+			new Map(tasks.map((task) => [task.id, task])),
+			undefined, undefined, undefined,
+			{ manualOrder: { [groupId]: { [column]: initialEntries } } },
+		);
+
+		await actions.reorderTask(groupId, column, [first!.id, second!.id, dragged!.id], dragged!.id, 0);
+
+		expect(manualOrder()[groupId]?.[column]).toEqual([
+			"tasks.md::dragged", "tasks.md::first", "tasks.md::hidden", "tasks.md::second",
+		]);
+	});
+
 	describe("createTaskLine", () => {
 		it("adds both column placement tags and tag swimlane tags", () => {
 			expect(createTaskLine("Ship it", ["status/active"], ["Project-Alpha"])).toBe(
@@ -1651,9 +1676,11 @@ function setupActions(
 		keepColumnTagOnCompletion?: boolean;
 		getTaskInsertionSettings?: Parameters<typeof createTaskActions>[0]["getTaskInsertionSettings"];
 		prepareFileContentsForWrite?: Parameters<typeof createTaskActions>[0]["prepareFileContentsForWrite"];
+		manualOrder?: ManualOrderStore;
 	} = {},
 ) {
 	let fileContents = initialContents;
+	let manualOrder = options.manualOrder ?? {};
 	const placementTags = createColumnData(columnDefinitions).columnPlacementTagTable;
 	const actions = createTaskActions({
 		tasksByTaskId: tasksByTaskId as never,
@@ -1677,8 +1704,8 @@ function setupActions(
 		getStatusMarkerOrder: () => options.statusMarkerOrder ?? "",
 		getKeepColumnTagOnCompletion: () => options.keepColumnTagOnCompletion ?? false,
 		getCurrentDate: () => new Date(2026, 5, 15, 12),
-		getManualOrder: () => ({}),
-		setManualOrder: () => undefined,
+		getManualOrder: () => manualOrder,
+		setManualOrder: (next) => { manualOrder = next; },
 		getTaskInsertionSettings: options.getTaskInsertionSettings,
 		prepareFileContentsForWrite: options.prepareFileContentsForWrite,
 	});
@@ -1687,6 +1714,7 @@ function setupActions(
 		actions,
 		fileHandle,
 		contents: () => fileContents,
+		manualOrder: () => manualOrder,
 	};
 }
 
